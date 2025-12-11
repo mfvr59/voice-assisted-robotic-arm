@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Voice-Assisted Robotic Manipulation</title>
+</head>
+<body>
+    <h1>Voice-Assisted Robotic Manipulation</h1>
+    <p>Convert speech to text and send integers to HC-06</p>
+    <div id="status">Ready to record.</div>
+    <button id="recordBtn">Start Recording</button>
+    <button id="connectBtn">Connect to HC-06</button>
+
+    <div class="result-box">
+        <div>Recognized Text: <span id="recognizedText">-</span></div>
+        <div>Integer: <span id="convertedInteger">-</span></div>
+    </div>
+
+    <div id="instructions" class="hidden">
+        <p><strong>Setup:</strong></p>
+        <p>1. Pair HC-06 in System Preferences > Bluetooth</p>
+        <p>2. Start server: <code>cd webapp && pip install pyserial flask flask-cors && python server.py</code></p>
+        <p>3. Open: <code>http://localhost:8000</code></p>
+    </div>
+
+    <script>
+        let recognition = null;
+        let isRecording = false;
+        let isConnected = false;
+        let currentInteger = null;
+        let serverPort = 8000;
+
+        // Speech recognition example from https://developer.mozilla.org/en-US/docs/Web/API/Web_Speech_API/Using_the_Web_Speech_API
+        if ('webkitSpeechRecognition' in window || 'SpeechRecognition' in window) {
+            const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+            recognition = new SpeechRecognition();
+            recognition.continuous = false;
+            recognition.interimResults = false;
+            recognition.lang = 'en-US';
+
+            recognition.onstart = () => {
+                isRecording = true;
+                updateStatus('Recording...');
+                document.getElementById('recordBtn').textContent = 'Stop Recording';
+            };
+
+            recognition.onresult = (event) => {
+                const transcript = event.results[0][0].transcript.trim();
+                document.getElementById('recognizedText').textContent = transcript;
+                
+                const rawInteger = textToInteger(transcript);
+                const integer = (rawInteger !== null) ? rawInteger : -1;
+                
+                currentInteger = integer;
+                document.getElementById('convertedInteger').textContent = integer;
+                
+                updateStatus(`Integer: ${integer}`);
+                
+                if (isConnected) {
+                    sendInteger(integer);
+                }
+            };
+
+            recognition.onerror = (event) => {
+                updateStatus(`Error: ${event.error}`);
+                isRecording = false;
+                document.getElementById('recordBtn').textContent = 'Start Recording';
+            };
+
+            recognition.onend = () => {
+                isRecording = false;
+                document.getElementById('recordBtn').textContent = 'Start Recording';
+            };
+        } else {
+            updateStatus('Speech recognition not supported');
+            document.getElementById('recordBtn').disabled = true;
+        }
+
+        document.getElementById('recordBtn').addEventListener('click', () => {
+            if (!recognition) return;
+            if (isRecording) {
+                recognition.stop();
+            } else {
+                recognition.start();
+            }
+        });
+
+        document.getElementById('connectBtn').addEventListener('click', async () => {
+            if (isConnected) {
+                try {
+                    await fetch(`http://localhost:${serverPort}/disconnect`, {method: 'POST'});
+                    isConnected = false;
+                    document.getElementById('connectBtn').textContent = 'Connect to HC-06';
+                    updateStatus('Disconnected');
+                } catch (e) {
+                    updateStatus('Disconnect error: ' + e.message);
+                }
+            } else {
+                try {
+                    updateStatus('Connecting...');
+                    const response = await fetch(`http://localhost:${serverPort}/connect`, {
+                        method: 'POST',
+                        headers: {'Content-Type': 'application/json'},
+                        body: JSON.stringify({})
+                    });
+                    const data = await response.json();
+                    
+                    if (data.success) {
+                        isConnected = true;
+                        document.getElementById('connectBtn').textContent = 'Disconnect';
+                        updateStatus(data.message || 'Connected!');
+                        if (currentInteger !== null) {
+                            sendInteger(currentInteger);
+                        }
+                    } else {
+                        updateStatus('Connection failed: ' + (data.error || 'Unknown error'));
+                    }
+                } catch (e) {
+                    updateStatus('Error: ' + e.message + '. Make sure server is running.');
+                    document.getElementById('instructions').classList.remove('hidden');
+                }
+            }
+        });
+
+        async function sendInteger(integer) {
+            if (!isConnected) return;
+            try {
+                const response = await fetch(`http://localhost:${serverPort}/send`, {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({integer: integer})
+                });
+                const data = await response.json();
+                if (data.success) {
+                    updateStatus(`Sent: ${integer}`);
+                } else {
+                    updateStatus('Send failed: ' + (data.error || 'Unknown'));
+                }
+            } catch (e) {
+                updateStatus('Send error: ' + e.message);
+            }
+        }
+
+        function textToInteger(text) {
+            const lower = text.toLowerCase().trim();
+            
+            // Check for "grab up" first as it contains "grab" and "up"
+            if (lower.includes("grab up")) return 7;
+
+            const positionWords = {
+                "reset": 0,
+                "up": 1,
+                "down": 2,
+                "left": 3,
+                "right": 4,
+                "wave": 5,
+                "grab": 6
+            };
+
+            for (const [word, value] of Object.entries(positionWords)) {
+                if (lower.includes(word)) {
+                    return value;
+                }
+            }
+            
+            return null; // Return null if invalid position
+        }
+
+        function updateStatus(message) {
+            document.getElementById('status').textContent = message;
+        }
+
+        // Check server on load
+        fetch(`http://localhost:${serverPort}/status`).then(r => {
+            if (r.ok) updateStatus('Server connected. Ready.');
+        }).catch(() => {
+            updateStatus('Server not running. See instructions below.');
+            document.getElementById('instructions').classList.remove('hidden');
+        });
+    </script>
+</body>
+</html>
